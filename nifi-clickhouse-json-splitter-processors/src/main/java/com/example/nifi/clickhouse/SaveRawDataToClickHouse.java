@@ -8,6 +8,8 @@ import org.apache.nifi.annotation.behavior.WritesAttributes;
 import org.apache.nifi.annotation.documentation.CapabilityDescription;
 import org.apache.nifi.annotation.documentation.Tags;
 import org.apache.nifi.components.PropertyDescriptor;
+import org.apache.nifi.components.ValidationResult;
+import org.apache.nifi.components.Validator;
 import org.apache.nifi.expression.ExpressionLanguageScope;
 import org.apache.nifi.flowfile.FlowFile;
 import org.apache.nifi.processor.AbstractProcessor;
@@ -16,7 +18,6 @@ import org.apache.nifi.processor.ProcessSession;
 import org.apache.nifi.processor.ProcessorInitializationContext;
 import org.apache.nifi.processor.Relationship;
 import org.apache.nifi.processor.exception.ProcessException;
-import org.apache.nifi.processor.util.StandardValidators;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -25,6 +26,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -65,12 +68,21 @@ import java.util.regex.Pattern;
         @WritesAttribute(attribute = "records_inserted", description = "Number of raw data rows inserted")
 })
 public class SaveRawDataToClickHouse extends AbstractProcessor {
+    private static final Validator NON_EMPTY_VALIDATOR = (subject, input, context) ->
+            buildValidationResult(subject, input, !isBlank(input), "value must not be empty");
+    private static final Validator POSITIVE_INTEGER_VALIDATOR = integerValidator(1, "must be a positive integer");
+    private static final Validator NON_NEGATIVE_INTEGER_VALIDATOR = integerValidator(0, "must be a non-negative integer");
+    private static final Validator TIME_PERIOD_VALIDATOR = (subject, input, context) ->
+            buildValidationResult(subject, input, !isBlank(input), "time period must not be empty");
+    private static final DateTimeFormatter CLICKHOUSE_DATETIME_FORMATTER =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneOffset.UTC);
+
     static final PropertyDescriptor CLICKHOUSE_JDBC_URL = new PropertyDescriptor.Builder()
             .name("ClickHouse JDBC URL")
             .description("ClickHouse JDBC URL, for example jdbc:clickhouse://host1:8443,host2:8443/default?ssl=true&sslmode=none")
             .required(true)
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.NON_EMPTY_VALIDATOR)
+            .addValidator(NON_EMPTY_VALIDATOR)
             .build();
 
     static final PropertyDescriptor CLICKHOUSE_USER = new PropertyDescriptor.Builder()
@@ -78,7 +90,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .description("ClickHouse user for HTTP Basic authentication")
             .required(false)
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.NON_EMPTY_VALIDATOR)
+            .addValidator(NON_EMPTY_VALIDATOR)
             .build();
 
     static final PropertyDescriptor CLICKHOUSE_PASSWORD = new PropertyDescriptor.Builder()
@@ -87,7 +99,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(false)
             .sensitive(true)
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.NON_EMPTY_VALIDATOR)
+            .addValidator(NON_EMPTY_VALIDATOR)
             .build();
 
     static final PropertyDescriptor TARGET_TABLE = new PropertyDescriptor.Builder()
@@ -96,7 +108,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("csc_integration.raw_data_storage_distr")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.NON_EMPTY_VALIDATOR)
+            .addValidator(NON_EMPTY_VALIDATOR)
             .build();
 
     static final PropertyDescriptor SPLIT_ARRAY_PATH_ATTRIBUTE_NAME = new PropertyDescriptor.Builder()
@@ -105,7 +117,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("split_array_path")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.NON_EMPTY_VALIDATOR)
+            .addValidator(NON_EMPTY_VALIDATOR)
             .build();
 
     static final PropertyDescriptor SPLIT_CHUNK_SIZE_ATTRIBUTE_NAME = new PropertyDescriptor.Builder()
@@ -114,7 +126,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("split_chunk_size")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.NON_EMPTY_VALIDATOR)
+            .addValidator(NON_EMPTY_VALIDATOR)
             .build();
 
     static final PropertyDescriptor RETENTION_DAYS = new PropertyDescriptor.Builder()
@@ -123,7 +135,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("30")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.POSITIVE_INTEGER_VALIDATOR)
+            .addValidator(POSITIVE_INTEGER_VALIDATOR)
             .build();
 
     static final PropertyDescriptor DATA_TYPE = new PropertyDescriptor.Builder()
@@ -132,7 +144,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("json")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.NON_EMPTY_VALIDATOR)
+            .addValidator(NON_EMPTY_VALIDATOR)
             .build();
 
     static final PropertyDescriptor MAX_ROWS_PER_HTTP_REQUEST = new PropertyDescriptor.Builder()
@@ -141,7 +153,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("100")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.POSITIVE_INTEGER_VALIDATOR)
+            .addValidator(POSITIVE_INTEGER_VALIDATOR)
             .build();
 
     static final PropertyDescriptor CONNECT_TIMEOUT = new PropertyDescriptor.Builder()
@@ -150,7 +162,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("30 sec")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.TIME_PERIOD_VALIDATOR)
+            .addValidator(TIME_PERIOD_VALIDATOR)
             .build();
 
     static final PropertyDescriptor READ_TIMEOUT = new PropertyDescriptor.Builder()
@@ -159,7 +171,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("5 min")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.TIME_PERIOD_VALIDATOR)
+            .addValidator(TIME_PERIOD_VALIDATOR)
             .build();
 
     static final PropertyDescriptor MAX_RETRIES = new PropertyDescriptor.Builder()
@@ -168,7 +180,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("1")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.NON_NEGATIVE_INTEGER_VALIDATOR)
+            .addValidator(NON_NEGATIVE_INTEGER_VALIDATOR)
             .build();
 
     static final PropertyDescriptor RETRY_BACKOFF = new PropertyDescriptor.Builder()
@@ -177,7 +189,7 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             .required(true)
             .defaultValue("1 sec")
             .expressionLanguageSupported(ExpressionLanguageScope.FLOWFILE_ATTRIBUTES)
-            .addValidator(StandardValidators.TIME_PERIOD_VALIDATOR)
+            .addValidator(TIME_PERIOD_VALIDATOR)
             .build();
 
     static final Relationship REL_SUCCESS = new Relationship.Builder()
@@ -260,8 +272,12 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             final Path targetTempFile = tempFile;
             session.read(flowFile, inputStream -> Files.copy(inputStream, targetTempFile, StandardCopyOption.REPLACE_EXISTING));
 
-            final int totalElements = payloadSplitter.countArrayElements(tempFile, config.splitArrayPath);
-            final int chunksCount = Math.max(1, (totalElements + config.splitChunkSize - 1) / config.splitChunkSize);
+            final int totalElements = config.isSplitEnabled()
+                    ? payloadSplitter.countArrayElements(tempFile, config.splitArrayPath)
+                    : 1;
+            final int chunksCount = config.isSplitEnabled()
+                    ? Math.max(1, (totalElements + config.splitChunkSize - 1) / config.splitChunkSize)
+                    : 1;
             final JdbcClickHouseUrl jdbcUrl = JdbcClickHouseUrl.parse(config.clickHouseJdbcUrl);
             final String insertSql = buildInsertSql(config.targetTable);
             final FlowFile inputFlowFile = flowFile;
@@ -314,17 +330,17 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
 
         final String splitPathAttributeName = getProperty(context, flowFile, SPLIT_ARRAY_PATH_ATTRIBUTE_NAME);
         final String splitChunkSizeAttributeName = getProperty(context, flowFile, SPLIT_CHUNK_SIZE_ATTRIBUTE_NAME);
-        final String splitPath = requireAttribute(flowFile, splitPathAttributeName);
-        final int splitChunkSize = parsePositiveInt(requireAttribute(flowFile, splitChunkSizeAttributeName),
-                splitChunkSizeAttributeName);
+        final String splitPath = optionalAttribute(flowFile, splitPathAttributeName);
+        final String splitChunkSizeValue = optionalAttribute(flowFile, splitChunkSizeAttributeName);
+        final boolean splitEnabled = !isBlank(splitPath) && !isBlank(splitChunkSizeValue);
 
         return new ProcessorConfig(
                 getProperty(context, flowFile, CLICKHOUSE_JDBC_URL),
                 emptyToNull(getProperty(context, flowFile, CLICKHOUSE_USER)),
                 emptyToNull(getProperty(context, flowFile, CLICKHOUSE_PASSWORD)),
                 targetTable,
-                JsonPayloadSplitter.parseDotPath(splitPath),
-                splitChunkSize,
+                splitEnabled ? JsonPayloadSplitter.parseDotPath(splitPath) : Collections.emptyList(),
+                splitEnabled ? parsePositiveInt(splitChunkSizeValue, splitChunkSizeAttributeName) : 1,
                 getProperty(context, flowFile, RETENTION_DAYS),
                 getProperty(context, flowFile, DATA_TYPE),
                 context.getProperty(MAX_ROWS_PER_HTTP_REQUEST).evaluateAttributeExpressions(flowFile).asInteger(),
@@ -336,6 +352,11 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
 
     private static String getProperty(final ProcessContext context, final FlowFile flowFile, final PropertyDescriptor descriptor) {
         final String value = context.getProperty(descriptor).evaluateAttributeExpressions(flowFile).getValue();
+        return value == null ? "" : value.trim();
+    }
+
+    private static String optionalAttribute(final FlowFile flowFile, final String attributeName) {
+        final String value = flowFile.getAttribute(attributeName);
         return value == null ? "" : value.trim();
     }
 
@@ -369,6 +390,34 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
         return value == null || value.isEmpty() ? null : value;
     }
 
+    private static boolean isBlank(final String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    private static Validator integerValidator(final int minValue, final String message) {
+        return (subject, input, context) -> {
+            boolean valid = false;
+            if (!isBlank(input)) {
+                try {
+                    valid = Integer.parseInt(input) >= minValue;
+                } catch (final NumberFormatException e) {
+                    valid = false;
+                }
+            }
+            return buildValidationResult(subject, input, valid, message);
+        };
+    }
+
+    private static ValidationResult buildValidationResult(final String subject, final String input,
+                                                          final boolean valid, final String explanation) {
+        return new ValidationResult.Builder()
+                .subject(subject)
+                .input(input)
+                .valid(valid)
+                .explanation(valid ? null : explanation)
+                .build();
+    }
+
     private static String buildInsertSql(final String targetTable) {
         return "INSERT INTO " + targetTable + " "
                 + "(raw_data_id, pipeline_execution_id, step_execution_log_id, step_code, data_type, data_content, retention_days, created_at) "
@@ -379,8 +428,10 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
                            final ProcessorConfig config, final int totalElements,
                            final int startChunk, final int endChunk) throws IOException {
         for (int chunkIndex = startChunk; chunkIndex < endChunk; chunkIndex++) {
-            final int fromInclusive = chunkIndex * config.splitChunkSize;
-            final int toExclusive = Math.min(totalElements, fromInclusive + config.splitChunkSize);
+            final int fromInclusive = config.isSplitEnabled() ? chunkIndex * config.splitChunkSize : 0;
+            final int toExclusive = config.isSplitEnabled()
+                    ? Math.min(totalElements, fromInclusive + config.splitChunkSize)
+                    : totalElements;
             writeRow(outputStream, tempFile, flowFile, config, fromInclusive, toExclusive);
             outputStream.write('\n');
         }
@@ -401,13 +452,17 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
         writeAscii(outputStream, ",\"data_content\":\"");
 
         final JsonStringEscapingOutputStream escapingOutputStream = new JsonStringEscapingOutputStream(outputStream);
-        payloadSplitter.writeChunk(tempFile, config.splitArrayPath, fromInclusive, toExclusive, escapingOutputStream);
+        if (config.isSplitEnabled()) {
+            payloadSplitter.writeChunk(tempFile, config.splitArrayPath, fromInclusive, toExclusive, escapingOutputStream);
+        } else {
+            Files.copy(tempFile, escapingOutputStream);
+        }
         escapingOutputStream.flush();
 
         writeAscii(outputStream, "\",\"retention_days\":");
         writeAscii(outputStream, config.retentionDays);
         writeAscii(outputStream, ",\"created_at\":");
-        writeJsonString(outputStream, Instant.now().toString());
+        writeJsonString(outputStream, CLICKHOUSE_DATETIME_FORMATTER.format(Instant.now()));
         writeAscii(outputStream, "}");
     }
 
@@ -465,6 +520,10 @@ public class SaveRawDataToClickHouse extends AbstractProcessor {
             this.readTimeoutMillis = readTimeoutMillis;
             this.maxRetries = maxRetries;
             this.retryBackoffMillis = retryBackoffMillis;
+        }
+
+        private boolean isSplitEnabled() {
+            return !splitArrayPath.isEmpty();
         }
     }
 }

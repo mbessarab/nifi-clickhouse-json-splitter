@@ -1,1 +1,0 @@
-<extensionManifest><groupId>com.example.nifi</groupId><artifactId>nifi-clickhouse-json-splitter-nar</artifactId><version>1.0.0-SNAPSHOT</version><systemApiVersion>1.24.0</systemApiVersion><buildInfo></buildInfo><extensions

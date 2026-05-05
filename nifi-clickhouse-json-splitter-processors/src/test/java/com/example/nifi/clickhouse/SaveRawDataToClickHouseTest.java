@@ -64,6 +64,36 @@ class SaveRawDataToClickHouseTest {
                     "{\"data\":{\"qwe\":[{\"id\":3},{\"id\":4}]},\"name\":\"name1\"}",
                     "{\"data\":{\"qwe\":[{\"id\":5}]},\"name\":\"name1\"}"
             ), dataContents);
+
+            final List<String> createdAtValues = new ArrayList<>();
+            createdAtValues.addAll(extractFieldValues(server.requests.get(0).body, "created_at"));
+            createdAtValues.addAll(extractFieldValues(server.requests.get(1).body, "created_at"));
+            assertEquals(3, createdAtValues.size());
+            assertTrue(createdAtValues.stream()
+                    .allMatch(value -> value.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}")));
+        }
+    }
+
+    @Test
+    void insertsOriginalJsonWithoutSplittingWhenSplitAttributesAreMissing() throws Exception {
+        try (RecordingHttpServer server = new RecordingHttpServer(200, "Ok")) {
+            final TestRunner runner = newRunner(server);
+            final Map<String, String> attributes = defaultAttributes();
+            attributes.remove("split_array_path");
+            attributes.remove("split_chunk_size");
+            runner.enqueue(INPUT_JSON.getBytes(StandardCharsets.UTF_8), attributes);
+
+            runner.run(1);
+
+            runner.assertAllFlowFilesTransferred(SaveRawDataToClickHouse.REL_SUCCESS, 1);
+            final MockFlowFile result = runner.getFlowFilesForRelationship(SaveRawDataToClickHouse.REL_SUCCESS).get(0);
+            result.assertContentEquals(INPUT_JSON);
+            result.assertAttributeEquals("save_raw_data.chunks_count", "1");
+            result.assertAttributeEquals("save_raw_data.rows_inserted", "1");
+            result.assertAttributeEquals("records_inserted", "1");
+
+            assertEquals(1, server.requests.size());
+            assertEquals(List.of(INPUT_JSON), extractDataContents(server.requests.get(0).body));
         }
     }
 
@@ -123,6 +153,10 @@ class SaveRawDataToClickHouseTest {
     }
 
     private List<String> extractDataContents(final String body) throws Exception {
+        return extractFieldValues(body, "data_content");
+    }
+
+    private List<String> extractFieldValues(final String body, final String targetFieldName) throws Exception {
         final JsonFactory jsonFactory = new JsonFactory();
         final List<String> result = new ArrayList<>();
         for (final String line : body.split("\\R")) {
@@ -136,7 +170,7 @@ class SaveRawDataToClickHouseTest {
                 while (parser.nextToken() != JsonToken.END_OBJECT) {
                     final String fieldName = parser.currentName();
                     parser.nextToken();
-                    if ("data_content".equals(fieldName)) {
+                    if (targetFieldName.equals(fieldName)) {
                         result.add(parser.getValueAsString());
                     } else {
                         parser.skipChildren();
